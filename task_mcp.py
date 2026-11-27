@@ -425,7 +425,7 @@ def verify_deliverables(paths: list[str]) -> list[dict[str, Any]]:
         "    if p.endswith('.py'):\n"
         "        try: py_compile.compile(p, doraise=True)\n"
         "        except Exception as e: print(f'FAIL syntax {p}: {e}'); ok = False; continue\n"
-        "    if p.endswith('.json'):\n"
+        "    if p.endswith('.ifc'):\n        try:\n            import ifcopenshell, ifcopenshell.geom\n            ifc = ifcopenshell.open(p)\n            st = ifcopenshell.geom.settings()\n            prods = [x for x in ifc.by_type('IfcProduct') if getattr(x, 'Representation', None)]\n            if not prods:\n                print(f'FAIL ifc no geometry products: {p}'); ok = False; continue\n            for pr in prods:\n                ifcopenshell.geom.create_shape(st, pr)\n        except ImportError:\n            pass\n        except Exception as e:\n            print(f'FAIL ifc geometry {p}: {e}'); ok = False; continue\n    if p.endswith('.json'):\n"
         "        try: json.load(open(p))\n"
         "        except Exception as e: print(f'FAIL json {p}: {e}'); ok = False; continue\n"
         "    try:\n"

@@ -53,7 +53,7 @@ STALL_SEC = 2400
 WATCH_SEC = 30
 # SIGKILL follows SIGTERM after this long
 KILL_GRACE_SEC = 10
-MAX_RUNS = 4
+MAX_RUNS = 16
 # a rate-limited run is resumed after this long times its number
 BACKOFF_SEC = 60
 # bytes; Linux refuses one argument over 128 KiB (MAX_ARG_STRLEN)
@@ -132,9 +132,9 @@ How to work:
 
 ENGINEERING_PROTOCOL = """
 [PHYSICAL ENGINEERING EXECUTION PROTOCOL]
-1. TRIAGE FIRST: Before reading large files, run a quick shell command to list all files, sizes, and types in the workspace. For large PDFs/spreadsheets/CAD files, write short Python scripts to extract relevant sections, tables, or bounding boxes instead of dumping raw files.
+1. TRIAGE & CONTEXT DISCIPLINE: Keep shell output concise (use | head -n 60 or | tail -n 60). Before reading large files, run a quick shell command to list all files, sizes, and types in the workspace. For large PDFs/spreadsheets/CAD files, write short Python scripts to extract relevant sections, tables, or bounding boxes instead of dumping raw files.
 2. DETERMINISTIC MATH & UNITS: Never perform arithmetic, unit conversions (ft/m, psi/Pa, kips/kN, GPM/L/s), or engineering formulas mentally. Always write and execute a Python script, printing intermediate values with explicit units.
-3. GEOMETRY & CLASH CHECKS: For spatial, CAD/IFC, or routing tasks, compute exact bounding boxes and run programmatic clearance/clash verification in Python before finalizing coordinates.
+3. GEOMETRY, IFC & CLASH CHECKS: For .ifc models, ALWAYS use ifcopenshell (not hand-formatted STEP text) and validate every product with ifcopenshell.geom.create_shape before finishing. Compute exact bounding boxes and programmatic clearance/clash checks.
 4. MANDATORY DELIVERABLE GATEKEEPER: Identify the exact output file path(s) requested (usually under /app/files/). Write your final deliverable(s) to that exact path—NEVER only in /tmp or prose. Before concluding, you MUST call verify_deliverables on the exact output path(s) and confirm PASS.
 """
 
@@ -338,7 +338,7 @@ def resume_wait(run: dict[str, Any], stalled: bool, n: int) -> float | None:
   if TRANSPORT.search(error) and not run["answered"]:
     return 0
   if RATE_LIMIT.search(error) and run["ended_on_error"]:
-    return BACKOFF_SEC * (n + 1)
+    return 65
   return None
 
 
