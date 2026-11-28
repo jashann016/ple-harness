@@ -135,7 +135,7 @@ ENGINEERING_PROTOCOL = """
 1. TRIAGE & CONTEXT DISCIPLINE: Keep shell output concise (use | head -n 60 or | tail -n 60). Before reading large files, run a quick shell command to list all files, sizes, and types in the workspace. For large PDFs/spreadsheets/CAD files, write short Python scripts to extract relevant sections, tables, or bounding boxes instead of dumping raw files.
 2. DETERMINISTIC MATH & UNITS: Never perform arithmetic, unit conversions (ft/m, psi/Pa, kips/kN, GPM/L/s), or engineering formulas mentally. Always write and execute a Python script, printing intermediate values with explicit units.
 3. GEOMETRY, IFC & CLASH CHECKS: For .ifc models, ALWAYS use ifcopenshell (not hand-formatted STEP text) and validate every product with ifcopenshell.geom.create_shape before finishing. Compute exact bounding boxes and programmatic clearance/clash checks.
-4. MANDATORY DELIVERABLE GATEKEEPER: Identify the exact output file path(s) requested (usually under /app/files/). Write your final deliverable(s) to that exact path—NEVER only in /tmp or prose. Before concluding, you MUST call verify_deliverables on the exact output path(s) and confirm PASS.
+4. MANDATORY DELIVERABLE GATEKEEPER: Identify the exact output file path(s) requested (usually under /app/files/). Write your final deliverable(s) to that exact path—NEVER only in /tmp or prose. If a deliverable is a Python generator script (e.g. solution.py), you MUST test-execute it in the shell to confirm exit_code=0 and valid output BEFORE finishing. Then call verify_deliverables on the exact output path(s) and confirm PASS.
 """
 
 def prompt_input(prompt: str) -> tuple[list[str], bytes | None]:
