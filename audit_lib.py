@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 
 
@@ -31,7 +32,7 @@ def inspect_tabular_text(txt, label, ext):
         if len(lines) <= 1:
             errors.append(f"CSV {label} has only {len(lines)} row(s)")
         elif any(k in label.lower() for k in ("register", "schedule", "disposition", "wire", "cable", "takeoff", "revision")) and len(lines) <= 2:
-            errors.append(f"Schedule/register CSV {label} looks like a 1-row stub ({len(lines)} lines)")
+            errors.append(f"Schedule/register CSV {label} looks like a stub ({len(lines)} lines)")
 
 def inspect_xlsx(path, label, text_chunks):
     try:
@@ -53,8 +54,9 @@ def inspect_xlsx(path, label, text_chunks):
                     check_stub_text(line, f"{label}!{name}")
             sheet_rows[name] = nonempty
             lname = (label + " " + name).lower()
-            if any(k in lname for k in ("register", "schedule", "disposition", "wire", "cable", "takeoff", "revision", "foundation")) and nonempty <= 2:
-                errors.append(f"Stub/empty Excel sheet '{name}' in {label} has only {nonempty} non-empty row(s) — extract ALL rows from project docs")
+            min_rows = 5 if "register" in lname else 3
+            if any(k in lname for k in ("register", "schedule", "disposition", "wire", "cable", "takeoff", "revision", "foundation")) and nonempty < min_rows:
+                errors.append(f"Stub/empty Excel sheet '{name}' in {label} has only {nonempty} non-empty row(s) (need >= {min_rows}) — extract ALL rows from project docs")
         if sheet_rows and max(sheet_rows.values()) <= 2:
             errors.append(f"Excel workbook {label} has <= 2 rows across all sheets ({sheet_rows}) — do not submit dummy sheets")
         wb.close()
@@ -87,11 +89,25 @@ def inspect_ifc(path, label):
         units = ifc.by_type("IfcUnitAssignment")
         if not units:
             errors.append(f"IFC {label} missing IfcUnitAssignment")
+        try:
+            import ifcopenshell.validate as _ifc_val
+            _log = _ifc_val.json_logger()
+            _ifc_val.validate(ifc, _log)
+            if _log.statements:
+                first = _log.statements[0].get("message", str(_log.statements[0]))
+                errors.append(f"IFC {label} has {len(_log.statements)} EXPRESS/schema violation(s), first: {first}")
+        except ImportError:
+            pass
         prods = ifc.by_type("IfcProduct")
         geom_prods = [p for p in prods if getattr(p, "Representation", None)]
         if not geom_prods:
-            errors.append(f"IFC {label} has 0 products with 3D Representation (empty geometry / 0 mm routed length)")
+            errors.append(f"IFC {label} has 0 products with 3D Representation (empty geometry)")
             return
+        if any(k in INSTRUCTION.lower() for k in ("mep", "cable_tray", "busway", "chw_pipe", "routing")):
+            mep_cls = ("IfcFlowSegment", "IfcCableCarrierSegment", "IfcPipeSegment", "IfcDuctSegment", "IfcDistributionFlowElement", "IfcBuildingElementProxy")
+            mep_prods = [p for cls in mep_cls for p in ifc.by_type(cls) if getattr(p, "Representation", None)]
+            if not mep_prods:
+                errors.append(f"IFC {label} has 0 MEP routing geometry segments (only furniture/structural elements found)")
         st = ifcopenshell.geom.settings()
         built = 0
         for p in geom_prods[:40]:
@@ -184,7 +200,6 @@ for p in targets:
     else:
         inspect_file(p, p, text_chunks)
 
-# Requirement register recall audit against workspace docs
 req_ids = set()
 seq_ids = set()
 doc_texts = [INSTRUCTION]
@@ -223,23 +238,16 @@ for n in notes[:5]:
 '''
 
 
-def build_audit_script(
+def build_audit_command(
     paths: list[str] | None,
     workdir: str,
     instruction: str = "",
 ) -> str:
-  """Builds a self-contained container audit script for deliverables.
-
-  Args:
-    paths: Explicit deliverable paths, or `None` to auto-discover outputs.
-    workdir: Container working directory path.
-    instruction: Task instruction text for deliverable and register checks.
-
-  Returns:
-    Python source code string to run via `python3 -c` inside the container.
-  """
-  return (
+  """Builds a bash-safe base64-encoded python3 audit command."""
+  script = (
       _AUDIT_TEMPLATE.replace("__PATHS__", json.dumps(paths))
       .replace("__WORKDIR__", json.dumps(workdir))
       .replace("__INSTRUCTION__", json.dumps(instruction[:80000]))
   )
+  b64 = base64.b64encode(script.encode()).decode()
+  return f'python3 -c "import base64; exec(base64.b64decode(\'{b64}\').decode())"'

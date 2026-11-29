@@ -94,7 +94,7 @@ TRANSPORT = re.compile(
 RATE_LIMIT = re.compile(
     r"Error 429\b|Error 5\d\d\b[\s\S]*?(?:RateLimitError|RESOURCE_EXHAUSTED|"
     r"Resource exhausted|resource_exhausted|Too Many Requests|Quota exceeded|"
-    r"throttled|\b429\b)",
+    r"throttled|UNAVAILABLE|high demand|overloaded|\b429\b)",
     re.IGNORECASE,
 )
 # agy's settings.json: the Gemini API route, no prompts, no telemetry
@@ -473,8 +473,7 @@ async def configure(
 
 async def post_audit(session: taskbridge.Session) -> str | None:
   """Runs deterministic deliverable audit inside the container after `agy` stops."""
-  script = audit_lib.build_audit_script(None, session.workdir, session.instruction)
-  res = await session.exec(f"python3 -c {repr(script)}", timeout_sec=60)
+  res = await session.exec(audit_lib.build_audit_command(None, session.workdir, session.instruction), timeout_sec=60)
   out = (res.get("output") or "").strip()
   if res.get("exit_code", 0) == 0:
     await session.log(f"v6 audit PASS: {out[-300:]}")

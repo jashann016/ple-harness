@@ -415,8 +415,7 @@ def triage_workspace(root: str = "") -> list[dict[str, Any]]:
 
 def verify_deliverables(paths: list[str]) -> list[dict[str, Any]]:
     """Validates deliverables for schema, non-stub rows, real IFC geometry, and register recall."""
-    py_script = audit_lib.build_audit_script(paths, WORKDIR)
-    return shell(f"python3 -c {repr(py_script)}", timeout_sec=45)
+    return shell(audit_lib.build_audit_command(paths, WORKDIR), timeout_sec=45)
 
 
 HANDLERS = {
