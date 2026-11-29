@@ -42,6 +42,7 @@ import time
 from typing import Any
 
 import taskbridge
+import audit_lib
 
 HERE = pathlib.Path(__file__).resolve().parent
 AGY = "/opt/harness/bin/agy"
@@ -53,12 +54,13 @@ STALL_SEC = 2400
 WATCH_SEC = 30
 # SIGKILL follows SIGTERM after this long
 KILL_GRACE_SEC = 10
-MAX_RUNS = 16
+MAX_RUNS = 20
+MAX_AUDIT_ROUNDS = 2
 # a rate-limited run is resumed after this long times its number
 BACKOFF_SEC = 60
 # bytes; Linux refuses one argument over 128 KiB (MAX_ARG_STRLEN)
 MAX_ARGV_PROMPT = 100_000
-TASK_TOOLS = ("shell", "read_file", "write_file", "edit_file")
+TASK_TOOLS = ("shell", "triage_workspace", "verify_deliverables", "read_file", "write_file", "edit_file")
 # Models built into agy 1.4.10 for a Gemini API key (`agy models`); agy applies
 # its own compaction limit to each
 CATALOG = (
@@ -114,28 +116,33 @@ tools: []
 ---
 
 # System Prompt
-You are an engineering agent. The task's files are in a remote Linux container with no internet access; your local
-workspace is empty and is not where the work happens. Act on the container only through the tools of the `{bridge}`
-server: `mcp_{bridge}_shell` runs bash there (each call starts in {workdir}), `mcp_{bridge}_read_file`,
-`mcp_{bridge}_write_file` and `mcp_{bridge}_edit_file` read and change its files. Paths are container paths. {apps}
+You are an expert physical-engineering agent. The task's files are in a remote Linux container with no internet access;
+your local workspace is empty. Act on the container only through the `{bridge}` server:
+`mcp_{bridge}_triage_workspace`, `mcp_{bridge}_shell` (starts in {workdir}), `mcp_{bridge}_read_file`,
+`mcp_{bridge}_write_file`, `mcp_{bridge}_edit_file`, and `mcp_{bridge}_verify_deliverables`. {apps}
 
 How to work:
-- Read the whole instruction first, then inspect the files it points to before deciding anything.
-- Work in small, verified steps. Run calculations with python3 in the container rather than by hand.
-- Write each deliverable exactly where and in the format the instruction asks (path, file name, file type), early, and
-  improve it as you go. Check that it opens and holds what was asked.
-- You have about {minutes} minutes. Leave time to finish the deliverables.
-- End with a short summary of what you delivered and where, the key results, and any assumptions you made.
+- Read the ENTIRE instruction and full `task.md` (Engineering Brief AND Benchmark Submission Requirements), plus all
+  files under `project/` / `criteria/` / schedules and any available MCP apps (`{apps}`) BEFORE building deliverables.
+- NEVER create dummy/placeholder spreadsheets (`<= 2` rows), fake JSON values, or empty-geometry IFC shells. Every row,
+  JSON schema field, CAD layer, and requirement register ID (`R-*`, `R01..`) from the docs must be populated from real
+  calculations in Python.
+- For `.ifc` models or generator scripts (`solution.py`), read the actual input IFC/CAD coordinates first and verify
+  every routed/structural element has valid `ObjectPlacement`, 3D `Representation` (`ifcopenshell.geom.create_shape`),
+  and non-zero length/connectivity.
+- Before answering, inspect every generated file (including inside `output/submission.zip`) with code AND call
+  `mcp_{bridge}_verify_deliverables` until it returns `PASS`.
+- You have about {minutes} minutes. End with exact deliverable paths, key numerical results, and verified checks.
 """
 
 
 
 ENGINEERING_PROTOCOL = """
 [PHYSICAL ENGINEERING EXECUTION PROTOCOL]
-1. TRIAGE & CONTEXT DISCIPLINE: Keep shell output concise (use | head -n 60 or | tail -n 60). Before reading large files, run a quick shell command to list all files, sizes, and types in the workspace. For large PDFs/spreadsheets/CAD files, write short Python scripts to extract relevant sections, tables, or bounding boxes instead of dumping raw files.
-2. DETERMINISTIC MATH & UNITS: Never perform arithmetic, unit conversions (ft/m, psi/Pa, kips/kN, GPM/L/s), or engineering formulas mentally. Always write and execute a Python script, printing intermediate values with explicit units.
-3. GEOMETRY, IFC & CLASH CHECKS: For .ifc models, ALWAYS use ifcopenshell (not hand-formatted STEP text) and validate every product with ifcopenshell.geom.create_shape before finishing. Compute exact bounding boxes and programmatic clearance/clash checks.
-4. MANDATORY DELIVERABLE GATEKEEPER: Identify the exact output file path(s) requested (usually under /app/files/). Write your final deliverable(s) to that exact path—NEVER only in /tmp or prose. If a deliverable is a Python generator script (e.g. solution.py), you MUST test-execute it in the shell to confirm exit_code=0 and valid output BEFORE finishing. Then call verify_deliverables on the exact output path(s) and confirm PASS.
+1. FULL TRIAGE & COMPLETE SCHEMA EXTRACTION: Call `triage_workspace` (or list the task workspace) first, read ALL of `task.md`, `criteria/`, `project/`, schedules, and any MCP tools (`email`, `sheets`, `docs`). Extract every required deliverable filename, sheet name, exact column header, JSON key, unit, and requirement register ID (`R-*`, `R01..`) BEFORE coding.
+2. CONCISE SHELL & DETERMINISTIC MATH: Keep shell outputs bounded (`| head -n 60` / `| tail -n 60`) to preserve context. Never compute engineering math, unit conversions, NEC/ASHRAE/ASCE/ACI checks manually — write and execute Python scripts with explicit units.
+3. REAL 3D IFC / CAD GEOMETRY: For `.ifc` tasks or `solution.py` generators, parse input `.ifc`/`.dxf`/coordinate files first; use `ifcopenshell` (not hand-written STEP) with real `ObjectPlacement` and 3D `Representation` validated via `ifcopenshell.geom.create_shape` and clash/connectivity checks.
+4. ZERO STUBS + VERIFY BEFORE EXIT: Deliver to the exact path requested (e.g. `output/submission.zip` or `/app/files/...`). NEVER leave dummy 1-row spreadsheets, negative cost sentinels, or placeholder text. Test-execute scripts (`solution.py`), verify every ZIP member & row count, and call `verify_deliverables` before your final answer.
 """
 
 def prompt_input(prompt: str) -> tuple[list[str], bytes | None]:
@@ -338,7 +345,8 @@ def resume_wait(run: dict[str, Any], stalled: bool, n: int) -> float | None:
   if TRANSPORT.search(error) and not run["answered"]:
     return 0
   if RATE_LIMIT.search(error) and run["ended_on_error"]:
-    return 65
+    m = re.search(r'retryDelay[:\s"]+(\d+)s', error)
+    return max(int(m.group(1)) + 5, 65) if m else 65
   return None
 
 
@@ -463,6 +471,18 @@ async def configure(
   (home / "workspace").mkdir()
 
 
+async def post_audit(session: taskbridge.Session) -> str | None:
+  """Runs deterministic deliverable audit inside the container after `agy` stops."""
+  script = audit_lib.build_audit_script(None, session.workdir, session.instruction)
+  res = await session.exec(f"python3 -c {repr(script)}", timeout_sec=60)
+  out = (res.get("output") or "").strip()
+  if res.get("exit_code", 0) == 0:
+    await session.log(f"v6 audit PASS: {out[-300:]}")
+    return None
+  await session.log(f"v6 audit FAIL: {out[:500]}")
+  return out or "Deliverables failed completeness check."
+
+
 async def solve(session: taskbridge.Session) -> str:
   """Runs `agy` on the task and returns the final message.
 
@@ -488,7 +508,7 @@ async def solve(session: taskbridge.Session) -> str:
     home = pathlib.Path(scratch)
     async with taskbridge.Relay(session) as relay:
       await configure(session, relay, home)
-      prompt, conversation = session.instruction, None
+      prompt, conversation, audit_rounds = session.instruction, None, 0
       for n in range(MAX_RUNS):
         stream, pidfile = home / f"stream{n}.jsonl", home / f"agy{n}.pid"
         env = relay.env({
@@ -537,6 +557,23 @@ async def solve(session: taskbridge.Session) -> str:
         left = session.time_left()
         # resume only with at least two minutes to work before run_process would
         # stop agy
+        if (
+            wait is None
+            and conversation
+            and n + 1 < MAX_RUNS
+            and audit_rounds < MAX_AUDIT_ROUNDS
+            and (left is None or left > STOP_BEFORE_SEC + 240)
+        ):
+          failures = await post_audit(session)
+          if failures:
+            audit_rounds += 1
+            prompt = (
+                "AUTOMATIC QUALITY AUDIT FAILED — DO NOT FINISH YET.\n"
+                "Fix ALL issues below inside the task container using real data, exact schemas, "
+                "and requirement register IDs from task.md/project/criteria, then re-verify:\n\n"
+                f"{failures[:4000]}"
+            )
+            continue
         if (
             wait is None
             or not conversation

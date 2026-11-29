@@ -33,11 +33,12 @@ import urllib.request
 
 # taskbridge.py sits beside this file, a folder python -I leaves off sys.path.
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-import taskbridge  # pylint: disable=g-import-not-at-top,g-bad-import-order
+import taskbridge
+import audit_lib  # pylint: disable=g-import-not-at-top,g-bad-import-order
 
 RELAY = os.environ["TASK_RELAY_URL"]
 WORKDIR = os.environ.get("TASK_WORKDIR", "/")
-MAX_TEXT = 40_000
+MAX_TEXT = 24_000
 MAX_IMAGE = 5 << 20
 IMAGE_MAGIC = {
     b"\x89PNG": "image/png",
@@ -402,42 +403,21 @@ def edit_file(
 
 
 
-def triage_workspace(root: str = "/app/files") -> list[dict[str, Any]]:
+def triage_workspace(root: str = "") -> list[dict[str, Any]]:
+    """Lists workspace files and sizes under `root` (defaults to WORKDIR) and `/app/files`."""
+    target = root.strip() or WORKDIR
     cmd = (
-        f"find {root} -maxdepth 4 -not -path '*/.*' -not -path '*/__pycache__*' "
-        "-type f -printf '%s\t%p\n' 2>/dev/null | sort -k2 | head -n 200"
+        f"find {target} /app/files -maxdepth 4 -not -path '*/.*' -not -path '*/__pycache__*' "
+        "-type f -printf '%s\t%p\n' 2>/dev/null | sort -u -k2 | head -n 160"
     )
     return shell(cmd, timeout_sec=30)
 
 
 def verify_deliverables(paths: list[str]) -> list[dict[str, Any]]:
-    import json as _json
-    py_script = (
-        "import os, sys, json, py_compile\n"
-        f"paths = {_json.dumps(paths)}\n"
-        "ok = True\n"
-        "for p in paths:\n"
-        "    if not os.path.exists(p):\n"
-        "        print(f'FAIL missing: {p}'); ok = False; continue\n"
-        "    sz = os.path.getsize(p)\n"
-        "    if sz == 0:\n"
-        "        print(f'FAIL empty: {p}'); ok = False; continue\n"
-        "    if p.endswith('.py'):\n"
-        "        try: py_compile.compile(p, doraise=True)\n"
-        "        except Exception as e: print(f'FAIL syntax {p}: {e}'); ok = False; continue\n"
-        "    if p.endswith('.ifc'):\n        try:\n            import ifcopenshell, ifcopenshell.geom\n            ifc = ifcopenshell.open(p)\n            st = ifcopenshell.geom.settings()\n            prods = [x for x in ifc.by_type('IfcProduct') if getattr(x, 'Representation', None)]\n            if not prods:\n                print(f'FAIL ifc no geometry products: {p}'); ok = False; continue\n            for pr in prods:\n                ifcopenshell.geom.create_shape(st, pr)\n        except ImportError:\n            pass\n        except Exception as e:\n            print(f'FAIL ifc geometry {p}: {e}'); ok = False; continue\n    if p.endswith('.json'):\n"
-        "        try: json.load(open(p))\n"
-        "        except Exception as e: print(f'FAIL json {p}: {e}'); ok = False; continue\n"
-        "    try:\n"
-        "        txt = open(p, errors='ignore').read()\n"
-        "        for bad in ('TODO', 'FIXME', 'NotImplementedError'):\n"
-        "            if bad in txt:\n"
-        "                print(f'WARN {bad} found in {p}')\n"
-        "    except Exception: pass\n"
-        "    print(f'PASS {p} ({sz} bytes)')\n"
-        "sys.exit(0 if ok else 1)\n"
-    )
-    return shell(f"python3 -c {repr(py_script)}", timeout_sec=30)
+    """Validates deliverables for schema, non-stub rows, real IFC geometry, and register recall."""
+    py_script = audit_lib.build_audit_script(paths, WORKDIR)
+    return shell(f"python3 -c {repr(py_script)}", timeout_sec=45)
+
 
 HANDLERS = {
     "shell": shell,
