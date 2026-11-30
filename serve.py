@@ -54,7 +54,7 @@ STALL_SEC = 2400
 WATCH_SEC = 30
 # SIGKILL follows SIGTERM after this long
 KILL_GRACE_SEC = 10
-MAX_RUNS = 20
+MAX_RUNS = 40
 MAX_AUDIT_ROUNDS = 2
 # a rate-limited run is resumed after this long times its number
 BACKOFF_SEC = 60
@@ -122,6 +122,8 @@ your local workspace is empty. Act on the container only through the `{bridge}` 
 `mcp_{bridge}_write_file`, `mcp_{bridge}_edit_file`, and `mcp_{bridge}_verify_deliverables`. {apps}
 
 How to work:
+- Check ALL available MCP apps ({apps}) — especially Mail/Email, Calendar, Docs, Sheets, PDFs, OpenProject — so you never miss field emails or addenda.
+- NEVER truncate CSV/Excel cells with "..." or stop at sample rows; match exact requested filenames/extensions (e.g. .pdf vs .docx).
 - Read the ENTIRE instruction and full `task.md` (Engineering Brief AND Benchmark Submission Requirements), plus all
   files under `project/` / `criteria/` / schedules and any available MCP apps (`{apps}`) BEFORE building deliverables.
 - NEVER create dummy/placeholder spreadsheets (`<= 2` rows), fake JSON values, or empty-geometry IFC shells. Every row,

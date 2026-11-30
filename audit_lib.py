@@ -31,8 +31,10 @@ def inspect_tabular_text(txt, label, ext):
     if ext == ".csv":
         if len(lines) <= 1:
             errors.append(f"CSV {label} has only {len(lines)} row(s)")
-        elif any(k in label.lower() for k in ("register", "schedule", "disposition", "wire", "cable", "takeoff", "revision")) and len(lines) <= 2:
-            errors.append(f"Schedule/register CSV {label} looks like a stub ({len(lines)} lines)")
+        elif any(k in label.lower() for k in ("register", "schedule", "disposition", "wire", "cable", "takeoff", "revision", "index", "log", "plan")) and len(lines) < 4:
+            errors.append(f"Schedule/index/register CSV {label} looks like a stub ({len(lines)} lines, need >= 4)")
+        if any(";..." in l or ",..." in l or l.strip().endswith("...") for l in lines):
+            errors.append(f"CSV {label} contains ellipsis ('...') placeholder truncation")
 
 def inspect_xlsx(path, label, text_chunks):
     try:
@@ -175,6 +177,10 @@ targets = list(PATHS) if PATHS is not None else []
 if not targets:
     if "submission.zip" in INSTRUCTION and os.path.isdir(WORKDIR):
         targets.append(os.path.join(WORKDIR, "output", "submission.zip"))
+    for mp in re.findall(r"(?:/filesystem|/app/files|output)/[A-Za-z0-9_./-]+\.(?:pdf|docx|xlsx|ifc|csv|zip|py|md)", INSTRUCTION):
+        cand = mp if os.path.isabs(mp) else os.path.join(WORKDIR, mp)
+        if cand not in targets:
+            targets.append(cand)
     for base in [os.path.join(WORKDIR, "output"), "/app/files"]:
         if os.path.isdir(base):
             for dp, _, fns in os.walk(base):
